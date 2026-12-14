@@ -285,16 +285,16 @@ float Inversion::calculateGradientCheckpoint(bool TGN){
         mgt->resetFields();
         mdl->resetFields();
 
-        std::future<void> ck_write;
+        std::future<void> disk_write;
         for (int k = 0; k < pmt->nt; ++k){
             if (k > 0 && k % pmt->step == 0){
-                if (ck_write.valid()) ck_write.get();
+                if (disk_write.valid()) disk_write.get();
 
                 cudaMemcpyAsync(mgt->h_current, mdl->current, n_model_exp * sizeof(float), cudaMemcpyDeviceToHost, mdl->compute_stream);
                 cudaMemcpyAsync(mgt->h_future, mdl->future, n_model_exp * sizeof(float), cudaMemcpyDeviceToHost, mdl->compute_stream);
                 cudaStreamSynchronize(mdl->compute_stream);
 
-                ck_write = std::async(std::launch::async, [&, k](){
+                disk_write = std::async(std::launch::async, [&, k](){
                     mgt->saveCheckpoint(k);
                 });
             }
@@ -310,7 +310,7 @@ float Inversion::calculateGradientCheckpoint(bool TGN){
             std::swap(mdl->current, mdl->future);
         }
 
-        if (ck_write.valid()) ck_write.get();
+        if (disk_write.valid()) disk_write.get();
 
         computeObjectiveFunction<<<XBlocks, nThreads, 0, mdl->compute_stream>>>(X, residual, mdl->seismogram, pmt->nt_data, pmt->Nrec);
 
@@ -346,14 +346,9 @@ float Inversion::calculateGradientCheckpoint(bool TGN){
             for (int i = 0; i < count; ++i){
                 mdl->forward_step();
 
-                injectSource<<<1, 1, 0, mdl->compute_stream>>>(
-                    mdl->future, mdl->source, start + i, pmt->nt,
-                    pmt->nx_abc, mdl->sx, mdl->sz,
-                    pmt->dx, pmt->dz, pmt->dt
-                );
+                injectSource<<<1, 1, 0, mdl->compute_stream>>>(mdl->future, mdl->source, start + i, pmt->nt, pmt->nx_abc, mdl->sx, mdl->sz, pmt->dx, pmt->dz, pmt->dt);
 
-                cudaMemcpyAsync(mgt->savefield + i * n_model_exp, mdl->current,
-                                n_model_exp * sizeof(float), cudaMemcpyDeviceToDevice, mdl->compute_stream);
+                cudaMemcpyAsync(mgt->savefield + i * n_model_exp, mdl->current, n_model_exp * sizeof(float), cudaMemcpyDeviceToDevice, mdl->compute_stream);
 
                 std::swap(mdl->current, mdl->future);
             }
@@ -571,12 +566,12 @@ float Inversion::calculateGradient(const std::string &parameter, float *gradient
     const int n_model = pmt->nx * pmt->nz;
     cudaMemcpy(gradient, gradient_device, n_model * sizeof(float), cudaMemcpyDeviceToHost);
 
-    // #pragma omp parallel for
-    // for (int i = 0; i < n_model; i++) {
-    //     if (water_mask[i]) {
-    //         gradient[i] = 0.0f;
-    //     }
-    // }
+    #pragma omp parallel for
+    for (int i = 0; i < n_model; i++) {
+        if (water_mask[i]) {
+            gradient[i] = 0.0f;
+        }
+    }
 
     pmt->multiparameter = multiparameter;
     return X_current;
@@ -616,15 +611,15 @@ float Inversion::calculateMultiparameterGradient(const bool update_eps, const bo
     const float s2_max = 1.0f / (pmt->vmin * pmt->vmin);
 
     for (int i = 0; i < n_model; ++i) {
-        // if (water_mask[i]) {
-        //     grads[i] = 0.0;
-        //     grads[n_model + i] = 0.0;
-        //     grads[2 * n_model + i] = 0.0;
-        // } else {
+        if (water_mask[i]) {
+            grads[i] = 0.0;
+            grads[n_model + i] = 0.0;
+            grads[2 * n_model + i] = 0.0;
+        } else {
             grads[i] *= s2_max - s2_min;
             grads[n_model + i] *= pmt->epsmax - pmt->epsmin;
             grads[2 * n_model + i] *= pmt->deltamax - pmt->deltamin;
-        // }
+        }
     }
 
     pmt->multiparameter = multiparameter;
@@ -907,9 +902,9 @@ void Inversion::adjustfmax(const float fmax) {
         cudaMalloc(&mgt->savefield, pmt->nt * n_model_exp * sizeof(float));
     }
     if (pmt->migration == "checkpoint"){
-        cudaFreeHost(mgt->savefield_h);
+        cudaFreeHost(mgt->savefield);
         const int window_size = std::min(pmt->step, pmt->nt);
-        cudaMallocHost(&mgt->savefield_h, window_size * n_model_exp * sizeof(float));
+        cudaMallocHost(&mgt->savefield, window_size * n_model_exp * sizeof(float));
     }
 }
 
@@ -1115,17 +1110,17 @@ void Inversion::computeHessianVectorProduct(){
         cudaMemsetAsync(current_born, 0, n_model_exp * sizeof(float), mdl->compute_stream);
         cudaMemsetAsync(future_born, 0, n_model_exp * sizeof(float), mdl->compute_stream);
 
-        std::future<void> ck_write;
+        std::future<void> disk_write;
 
         for (int k = 0; k < pmt->nt; ++k){
             if (k > 0 && k % pmt->step == 0){
-                if (ck_write.valid()) ck_write.get();
+                if (disk_write.valid()) disk_write.get();
 
                 cudaMemcpyAsync(mgt->h_current, mdl->current, n_model_exp * sizeof(float), cudaMemcpyDeviceToHost, mdl->compute_stream);
                 cudaMemcpyAsync(mgt->h_future, mdl->future, n_model_exp * sizeof(float), cudaMemcpyDeviceToHost, mdl->compute_stream);
                 cudaStreamSynchronize(mdl->compute_stream);
 
-                ck_write = std::async(std::launch::async, [&, k](){
+                disk_write = std::async(std::launch::async, [&, k](){
                     mgt->saveCheckpoint(k);
                 });
             }
@@ -1142,7 +1137,7 @@ void Inversion::computeHessianVectorProduct(){
             std::swap(mdl->current, mdl->future);
         }
 
-        if (ck_write.valid()) ck_write.get();
+        if (disk_write.valid()) disk_write.get();
 
         if (last_window > 0){
             mgt->importCheckpoint(last_window, mgt->h_current_next, mgt->h_future_next);
@@ -1344,10 +1339,10 @@ void Inversion::solveGaussNewton(std::vector<float> &g, const float nk, const fl
             const int j = i / n_model;
             const int k = i % n_model;
 
-            // if (!active[j] || water_mask[k]) {
-            //     Hx[i] = 0.0f;
-            //     continue;
-            // }
+            if (!active[j] || water_mask[k]) {
+                Hx[i] = 0.0f;
+                continue;
+            }
             Hx[i] = -Hx[i];
 
             if (j == 0) {
@@ -1423,8 +1418,8 @@ void Inversion::solveFullWaveformInversionMultiparameterHierarchical() {
     }
 
     const int n_model = pmt->nx * pmt->nz;
-    const float eps_start = 0.0f;
-    const float delta_start = 0.0f;
+    const float eps_start = 1.0f;
+    const float delta_start = 1.0f;
 
     const int eps_first_itr = 1 + static_cast<int>(std::ceil(eps_start * (pmt->niter - 1)));
     const int delta_first_itr = 1 + static_cast<int>(std::ceil(delta_start * (pmt->niter - 1)));

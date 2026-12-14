@@ -56,7 +56,7 @@ void Migration::freeMemory(){
     cudaFree(currentbck);
     cudaFree(futurebck);
     if (pmt->migration == "checkpoint"){
-        cudaFreeHost(savefield_h);
+        cudaFreeHost(savefield);
         cudaFree(d_current);
         cudaFreeHost(h_current);
         cudaFreeHost(h_current_next);
@@ -248,9 +248,9 @@ void Migration::smoothModel(float* f, const bool* mask, const bool parameter){
     #pragma omp parallel for
     for(int i = 0; i < n; i++){
 
-        // if(mask[i]){
-        //     s[i] = sOld[i];
-        // }
+        if(mask[i]){
+            s[i] = sOld[i];
+        }
 
         if(parameter){
             f[i] = s[i];
@@ -444,20 +444,20 @@ void Migration::solveReverseTimeMigrationCheckpoint(){
         loadSeismogram(shot);
         cudaDeviceSynchronize();
 
-        std::future<void> ck_write;
+        std::future<void> disk_write;
         for (int k = 0; k < pmt->nt; ++k){
             if (k > 0 && k % pmt->step == 0){
-                if (ck_write.valid()) ck_write.get();
+                if (disk_write.valid()) disk_write.get();
                 cudaMemcpyAsync(h_current, mdl->current, n_model_exp * sizeof(float), cudaMemcpyDeviceToHost, mdl->compute_stream);
                 cudaMemcpyAsync(h_future,  mdl->future,  n_model_exp * sizeof(float), cudaMemcpyDeviceToHost, mdl->compute_stream);
                 cudaStreamSynchronize(mdl->compute_stream);
-                ck_write = std::async(std::launch::async, [&, k](){ saveCheckpoint(k); });
+                disk_write = std::async(std::launch::async, [&, k](){ saveCheckpoint(k); });
             }
             mdl->forward_step();
             injectSource<<<1, 1, 0, mdl->compute_stream>>>(mdl->future, mdl->source, k, pmt->nt, pmt->nx_abc, mdl->sx, mdl->sz, pmt->dx, pmt->dz, pmt->dt);
             std::swap(mdl->current, mdl->future);
         }
-        if (ck_write.valid()) ck_write.get();
+        if (disk_write.valid()) disk_write.get();
 
         if (last_window > 0) importCheckpoint(last_window, h_current_next, h_future_next);
 

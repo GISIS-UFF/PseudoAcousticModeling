@@ -103,7 +103,7 @@ void Modeling::importBin(std::string path, float* array, int n){
 }
 
 void Modeling::createCerjanVector(){
-    const float sb = 4.0f * pmt->N_abc;
+    const float sb = 6.0f * pmt->N_abc;
     float* A_h = new float[pmt->N_abc]();
     for (int i = 0; i < pmt->N_abc; i++){
         float fb = (pmt->N_abc - i) / (1.4142f * sb);
@@ -176,147 +176,72 @@ void Modeling::expandModel(const float* __restrict__ model, float* __restrict__ 
 }
 
 void Modeling::checkDispersionAndStability(const float* __restrict__ vp_h, const float* __restrict__ epsilon_h, const float* __restrict__ delta_h, const float* __restrict__ theta_h){
-    int n_model = pmt->nx * pmt->nz;
+    const int n_model = pmt->nx * pmt->nz;
 
     float vp_min = std::numeric_limits<float>::infinity();
     float vp_max = 0.0f;
 
-    float dx_lim = 0.0f;
-    float dz_lim = 0.0f;
-    float dt_lim = 0.0f;
-
     float epsilon_max = 0.0f;
     float delta_max = 0.0f;
 
-    float max_stability = 0.0f;
+    for (int i = 0; i < n_model; i++){
 
-    float vpfase_min = std::numeric_limits<float>::infinity();
-    float vpfase_max = 0.0f;
-
-    float coeffs_8th[4] = {8.0f/5.0f, -1.0f/5.0f, 8.0f/315.0f, -1.0f/560.0f};
-
-    float soma = 0.0f;
-    for (int m = 1; m <= 4; m++){
-        soma += coeffs_8th[m - 1] * (1.0f - powf(-1.0f, m));
-    }
-
-    int nangles = 181;
-    float angle_max = 0.5f * pi;
-
-    if (pmt->approximation == "TTI"){
-        nangles = 361;
-        angle_max = pi;
-    }
-
-    float inv_dx = 1.0f / pmt->dx;
-    float inv_dz = 1.0f / pmt->dz;
-    float inv_dx2 = inv_dx * inv_dx;
-    float inv_dz2 = inv_dz * inv_dz;
-    float inv_dx4 = inv_dx2 * inv_dx2;
-    float inv_dz4 = inv_dz2 * inv_dz2;
-
-    #pragma omp parallel
-    {
-        #pragma omp for simd reduction(min:vp_min) reduction(max:vp_max) schedule(static)
-        for (int i = 0; i < n_model; i++){
-            vp_min = std::min(vp_min, vp_h[i]);
-            vp_max = std::max(vp_max, vp_h[i]);
-        }
+        float eps = 0.0f;
+        float del = 0.0f;
 
         if (pmt->approximation == "VTI" || pmt->approximation == "TTI"){
-            #pragma omp for simd reduction(max:epsilon_max) reduction(max:delta_max) reduction(max:max_stability) schedule(static)
-            for (int i = 0; i < n_model; i++){
-                epsilon_max = std::max(epsilon_max, epsilon_h[i]);
-                delta_max = std::max(delta_max, delta_h[i]);
-
-                float num = -2.0f * (epsilon_h[i] - delta_h[i]) * inv_dx2 * inv_dz2;
-                float den = (1.0f + 2.0f * epsilon_h[i]) * inv_dx4 + inv_dz4 + 2.0f * (1.0f + delta_h[i]) * inv_dx2 * inv_dz2;
-
-                float Sk = 0.0f;
-                if (fabsf(den) > 1e-12f){
-                    Sk = num / den;
-                }
-
-                float factor = ((1.0f + 2.0f * epsilon_h[i]) + Sk) * inv_dx2 + (1.0f + Sk) * inv_dz2;
-                max_stability = std::max(max_stability, vp_h[i] * sqrtf(factor));  
-            }
-
-            #pragma omp for reduction(min:vpfase_min) reduction(max:vpfase_max) schedule(static)
-            for (int ia = 0; ia < nangles; ia++){
-                float phi = angle_max * ia / (nangles - 1);
-
-                for (int i = 0; i < n_model; i++){
-                    float beta = phi;
-
-                    if (pmt->approximation == "TTI"){
-                        beta = phi - theta_h[i];
-                    }
-
-                    float seno = sinf(beta);
-                    float cosseno = cosf(beta);
-
-                    float sin2 = seno * seno;
-                    float cos2 = cosseno * cosseno;
-
-                    float sin4 = sin2 * sin2;
-                    float cos4 = cos2 * cos2;
-
-                    float num = -2.0f * (epsilon_h[i] - delta_h[i]) * sin2 * cos2;
-                    float den = (1.0f + 2.0f * epsilon_h[i]) * sin4 + cos4 + 2.0f * (1.0f + delta_h[i]) * sin2 * cos2;
-
-                    float Sk = 0.0f;
-                    if (fabsf(den) > 1e-12f){
-                        Sk = num / den;
-                    }
-
-                    float factor = (1.0f + 2.0f * epsilon_h[i]) * sin2 + cos2 + Sk;
-                    float vpfase = vp_h[i] * sqrtf(factor);
-                    vpfase_min = std::min(vpfase_min, vpfase);
-                    vpfase_max = std::max(vpfase_max, vpfase);    
-                }
-            }
+            eps = epsilon_h[i];
+            del = delta_h[i];
         }
+
+        epsilon_max = std::max(epsilon_max, eps);
+        delta_max = std::max(delta_max, del);
+
+        const float Smax = std::max(0.0f, (del - eps) / (sqrtf(1.0f + 2.0f * eps) + 1.0f + del));
+        const float vp_lim = vp_h[i] * sqrtf(1.0f + 2.0f * eps + Smax);
+
+        vp_min = std::min(vp_min, vp_h[i]);
+        vp_max = std::max(vp_max, vp_lim);
     }
 
-    if (pmt->approximation == "acoustic"){
-        float lambda_min = vp_min / pmt->fcut;
-        dx_lim = lambda_min / 4.28f;
-        dz_lim = lambda_min / 4.28f;
-        dt_lim = dx_lim / (4.0f * vp_max);
+    // Dispersion criterion
+
+    const float lambda_min = vp_min / pmt->fcut;
+
+    const float dx_lim = lambda_min / 4.28f;
+    const float dz_lim = lambda_min / 4.28f;
+
+    // Stability criterion
+
+    const float inv_dx2 = 1.0f / (pmt->dx * pmt->dx);
+    const float inv_dz2 = 1.0f / (pmt->dz * pmt->dz);
+
+    const float dt_lim = sqrtf(315.0f / 512.0f) / (vp_max * sqrtf(inv_dx2 + inv_dz2));
+
+    const bool dispersion_flag = pmt->dx <= dx_lim && pmt->dz <= dz_lim;
+    const bool stability_flag = pmt->dt < dt_lim;
+
+    if (pmt->approximation == "VTI" || pmt->approximation == "TTI"){
+        std::cout << "info: Maximum epsilon: " << epsilon_max << std::endl;
+        std::cout << "info: Maximum delta: "  << delta_max << std::endl;
     }
-    else if (pmt->approximation == "VTI" || pmt->approximation == "TTI"){
-        dt_lim = sqrtf(2.0f) / (sqrtf(soma) * max_stability);
 
-        vp_min = vpfase_min;
-        vp_max = vpfase_max;
-
-        float lambda_min = vp_min / pmt->fcut;
-        dx_lim = lambda_min / 4.28f;
-        dz_lim = lambda_min / 4.28f;
-
-        std::cout<<"info: Maximum epsilon: "<<epsilon_max<<std::endl;
-        std::cout<<"info: Maximum delta: "<<delta_max<<std::endl;
-    }
-
-    bool dispersion_flag = pmt->dx <= dx_lim && pmt->dz <= dz_lim;
-    bool stability_flag = pmt->dt <= dt_lim;
-
-    std::cout<<"info: Dispersion and stability check"<<std::endl;
-    std::cout<<"info: Minimum velocity: "<<vp_min<<" m/s"<<std::endl;
-    std::cout<<"info: Maximum velocity: "<<vp_max<<" m/s"<<std::endl;
-    std::cout<<"info: Maximum frequency: "<<pmt->fcut<<" Hz"<<std::endl;
-    std::cout<<"info: Current dx: "<<pmt->dx<<" m"<<std::endl;
-    std::cout<<"info: Current dz: "<<pmt->dz<<" m"<<std::endl;
-    std::cout<<"info: Current dt: "<<pmt->dt<<" s"<<std::endl;
-    std::cout<<"info: Critical dx for dispersion: "<<dx_lim<<" m"<<std::endl;
-    std::cout<<"info: Critical dz for dispersion: "<<dz_lim<<" m"<<std::endl;
-    std::cout<<"info: Critical dt for stability: "<<dt_lim<<" s"<<std::endl;
+    std::cout << "info: Dispersion and stability check" << std::endl;
+    std::cout << "info: Minimum velocity: " << vp_min << " m/s" << std::endl;
+    std::cout << "info: Upper bound of maximum velocity: " << vp_max << " m/s" << std::endl;
+    std::cout << "info: Maximum frequency: " << pmt->fcut << " Hz" << std::endl;
+    std::cout << "info: Current dx: " << pmt->dx << " m" << std::endl;
+    std::cout << "info: Current dz: " << pmt->dz << " m" << std::endl;
+    std::cout << "info: Current dt: " << pmt->dt << " s" << std::endl;
+    std::cout << "info: Critical dx for dispersion: " << dx_lim << " m" << std::endl;
+    std::cout << "info: Critical dz for dispersion: " << dz_lim << " m" << std::endl;
+    std::cout << "info: Critical dt for stability: " << dt_lim << " s" << std::endl;
 
     if (dispersion_flag && stability_flag){
-        std::cout<<"info: Dispersion and stability conditions satisfied."<<std::endl;
+        std::cout << "info: Dispersion and stability conditions satisfied."  << std::endl;
     }
     else{
-        std::cout<<"WARNING: Dispersion or stability conditions not satisfied."<<std::endl;
+        std::cout << "WARNING: Dispersion or stability conditions not satisfied."  << std::endl;
     }
 }
 
